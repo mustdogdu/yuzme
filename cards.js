@@ -1,0 +1,716 @@
+import { BIRTHDAY_WINDOW_DAYS, BIRTHDAY_WISHES, EVENT_META, escapeHtml, normalizeEventLabel } from './config.js';
+import { buildParentScienceSummary, computeScienceMetrics, getHrContextLabel, getPushTypeLabel } from './science.js';
+
+const COACH_SIGNATURE = 'Antrenör Mustafa Doğdu • Performans Takip Sistemi';
+
+export function cleanTime(val) {
+  const s = String(val || '').trim();
+  if (!s || s === '-' || s === '—') return '—';
+  const m = s.match(/(\d{2}:\d{2}(?:\.\d{1,2})?)/);
+  return m ? m[1] : s.replace(/\(.*?\)/g, '').replace(/GMT[+-]\d+/g, '').trim();
+}
+export function parseSec(val) {
+  const t = cleanTime(val);
+  if (t === '—') return null;
+  const parts = t.split(':');
+  if (parts.length === 2) { const sec = Number(parts[0]) * 60 + Number(parts[1]); return Number.isFinite(sec) ? sec : null; }
+  const sec = Number(t);
+  return Number.isFinite(sec) ? sec : null;
+}
+export function zoneKind(z) {
+  const s = String(z || '').toUpperCase();
+  if (s.includes('YEŞ') || s.includes('YES')) return { label: '🟢', cls: 'YESIL', score: 100 };
+  if (s.includes('SARI')) return { label: '🟡', cls: 'SARI', score: 60 };
+  if (s.includes('KIRM')) return { label: '🔴', cls: 'KIRMIZI', score: 25 };
+  return { label: '⬜', cls: 'BOS', score: 0 };
+}
+export function getInitials(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  return parts.length === 1 ? parts[0].slice(0, 2).toUpperCase() : (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+export function getAvatarUrl(a) {
+  const raw = String((a && (a.photoUrl || a.avatarUrl || a.photo)) || '').trim();
+  if (raw) return raw;
+  const code = String((a && a.accessCode) || '').trim().toLowerCase()
+    .replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/[^a-z0-9]+/g, '');
+  return code ? `./assets/avatars/${code}.jpeg` : '';
+}
+export function renderAvatarHtml(a) {
+  const initials = getInitials(a && a.name);
+  const url = getAvatarUrl(a);
+  if (!url) return `<span class="avatar">${initials}</span>`;
+  return `<img class="avatar" src="${url}" alt="${escapeHtml(a.name || '')}" onerror="this.outerHTML='<span class=\\'avatar\\'>${initials}</span>'" />`;
+}
+export function parseBirthDate(val) {
+  if (!val) return null;
+  const s = String(val).trim();
+  let m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  if (m) return { day: Number(m[1]), month: Number(m[2]), year: Number(m[3]) };
+  m = s.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/);
+  if (m) return { day: Number(m[3]), month: Number(m[2]), year: Number(m[1]) };
+  return null;
+}
+export function getBirthdayInfo(athlete, daysWindow = BIRTHDAY_WINDOW_DAYS) {
+  const bd = parseBirthDate(athlete && (athlete.birthDate || athlete.dob || athlete.birthday));
+  if (!bd) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let next = new Date(today.getFullYear(), bd.month - 1, bd.day);
+  if (next < today) next = new Date(today.getFullYear() + 1, bd.month - 1, bd.day);
+  const diffDays = Math.round((next - today) / 86400000);
+  const countdownText = diffDays === 0 ? 'Bugün!' : diffDays === 1 ? 'Yarın' : `${diffDays} gün kaldı`;
+  return {
+    diffDays,
+    isUpcoming: diffDays >= 0 && diffDays <= daysWindow,
+    turningAge: next.getFullYear() - bd.year,
+    label: next.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' }),
+    countdownText
+  };
+}
+export function getFocusNote(state, athlete) {
+  const localMap = state.notes || {};
+  return String((athlete && athlete.focusNote) || (athlete && athlete.accessCode ? localMap[athlete.accessCode] : '') || (athlete && athlete.name ? localMap[athlete.name] : '') || '').trim();
+}
+function calcUpperAgeBonus(state, athlete) {
+  const explicitJump = Number(athlete && (athlete.upperAgeJump ?? athlete.attendance?.upperAgeJump));
+  if (Number.isFinite(explicitJump) && explicitJump > 0) {
+    return Math.min(3, Math.floor(explicitJump));
+  }
+
+  const birthYear = Number(athlete && athlete.birthYear);
+  const pbs = athlete && (athlete.pbs || athlete.personalBests || athlete.pb);
+  const benchmarks = state && state.benchmarks;
+  if (birthYear && pbs && Array.isArray(benchmarks) && benchmarks.length) {
+    const benchByYear = new Map(benchmarks.map(b => [Number(b.year), b.values]));
+    let maxJump = 0;
+    for (let jump = 1; jump <= 3; jump++) {
+      const values = benchByYear.get(birthYear - jump);
+      if (!values) continue;
+      const cleared = EVENT_META.some(([key, , greenIdx]) => {
+        const pbSec = parseSec(pbs[key]);
+        const gSec = parseSec(values[greenIdx]);
+        return pbSec !== null && gSec !== null && pbSec <= gSec;
+      });
+      if (cleared && jump > maxJump) maxJump = jump;
+    }
+    if (maxJump > 0) return maxJump;
+  }
+
+  const zonesText = Object.values((athlete && athlete.zones) || {}).join(' ').toUpperCase();
+  const m = zonesText.match(/ÜST\s*YAŞ[^\d]*([1-3])/);
+  return m ? Math.min(3, Number(m[1])) : 0;
+}
+export function calcStarSystem(state, athlete) {
+  const zones = Object.values((athlete && athlete.zones) || {});
+  let green = 0, yellow = 0;
+  zones.forEach(z => { const cls = zoneKind(z).cls; if (cls === 'YESIL') green++; else if (cls === 'SARI') yellow++; });
+  let baseStars = Math.floor(green / 2) + Math.floor(yellow / 3);
+  const combos = Math.min(green % 2, yellow % 3);
+  baseStars += combos;
+
+  const upperAgeBonus = calcUpperAgeBonus(state, athlete);
+  const stars = Math.min(5, baseStars + upperAgeBonus);
+  const hints = [
+    'İlk yıldız için kulaçlarını ritme sok.',
+    'Sönük yıldızlar üst yaş sularında saklı.',
+    'Bir sonraki mühür görünmeyen eşikte.',
+    'Son kademeler yalnızca en keskin serilerde açılır.',
+    'Zirveye çok yakın; son yıldızın kilidi nadir çözülür.',
+    'Tüm yıldızlar yanıyor.'
+  ];
+  const bonusNote = upperAgeBonus > 0 ? ` (+${upperAgeBonus} üst yaş)` : '';
+  return { stars, upperAgeBonus, hint: `${hints[Math.min(hints.length - 1, stars)]}${bonusNote}` };
+}
+export function getAttendanceInfo(att) {
+  const a = att || {}, total = Number(a.monthlyTotal || 0), attended = Number(a.attended || 0);
+  let rate = Number(a.rate || 0);
+  if (total > 0 && rate <= 0) rate = attended / total;
+  if (rate > 1.5) rate = rate / 100;
+  const pct = Math.round(rate * 100);
+  const badge = String(a.badge || '').trim() || (pct >= 90 ? 'Yüksek Katılım' : pct >= 70 ? 'Düzenli' : 'Devamlılık Desteklenmeli');
+  const cls = (/yüksek/i.test(badge) || pct >= 90) ? 'att-high' : ((/takip|destek|yeni dönem/i.test(badge) || pct < 70) ? 'att-low' : 'att-mid');
+  return {
+    pct,
+    badge,
+    cls,
+    attended,
+    total,
+    lastDate: a.lastDate || '',
+    cycleStart: a.cycleStart || '',
+    presentDays: Number(a.presentDays ?? a.varDays ?? 0),
+    lateDays: Number(a.lateDays ?? a.gecDays ?? 0),
+    excusedDays: Number(a.excusedDays ?? a.izinliDays ?? 0),
+    absentDays: Number(a.absentDays ?? a.yokDays ?? 0)
+  };
+}
+function renderAttendanceBadgeHtml(attInfo, lowLabel) {
+  if (attInfo.cls === 'att-high') {
+    return `<span class="att-summary-badge"><span class="att-stars-high">★★★</span><span class="att-badge att-high">${escapeHtml(attInfo.badge)}</span></span>`;
+  }
+  if (attInfo.cls === 'att-mid') {
+    return `<span class="att-summary-badge"><span class="att-stars-mid">★</span><span class="att-badge att-mid">${escapeHtml(attInfo.badge)}</span></span>`;
+  }
+  return `<span class="att-summary-badge"><span class="att-low-text">${escapeHtml(lowLabel)}</span></span>`;
+}
+function renderColoredCountsHtml(attInfo) {
+  return `<div class="att-counts">` +
+    `<span class="att-c-var">Var:${attInfo.presentDays ?? 0}</span>` +
+    `<span class="att-c-gec">Geç:${attInfo.lateDays ?? 0}</span>` +
+    `<span class="att-c-izin">İzinli:${attInfo.excusedDays ?? 0}</span>` +
+    `<span class="att-c-yok">Yok:${attInfo.absentDays ?? 0}</span>` +
+    `</div>`;
+}
+export function getGapEntries(state, athlete) {
+  if (Array.isArray(athlete.gaps) && athlete.gaps.length) return athlete.gaps.map(g => ({ lbl: normalizeEventLabel(g.lbl || g.key), text: g.text, cls: g.cls || '' }));
+  const bench = (state.benchmarks || []).find(b => Number(b.year) === Number(athlete.birthYear));
+  const zones = athlete.zones || {}, pbs = athlete.pbs || athlete.personalBests || athlete.pb || {};
+  return EVENT_META.map(([key, rawLbl, gIdx, yIdx]) => {
+    const lbl = normalizeEventLabel(rawLbl), zCls = zoneKind(zones[key]).cls, pbSec = parseSec(pbs[key]);
+    if (pbSec === null) return { lbl, text: zCls === 'YESIL' ? 'Hedef' : zCls === 'SARI' ? 'Sarı' : zCls === 'KIRMIZI' ? 'Sınır dışı' : 'Eksik', cls: zCls === 'YESIL' ? 'ok' : zCls === 'SARI' ? 'warn' : 'miss' };
+    const gSec = bench && bench.values ? parseSec(bench.values[gIdx]) : null;
+    const ySec = bench && bench.values ? parseSec(bench.values[yIdx]) : null;
+    if (gSec !== null && pbSec <= gSec) return { lbl, text: 'Hedef', cls: 'ok' };
+    if (gSec !== null) return { lbl, text: `+${(pbSec - gSec).toFixed(1)}s yavaş`, cls: (ySec !== null && pbSec <= ySec) ? 'warn' : '' };
+    return { lbl, text: '—', cls: '' };
+  });
+}
+export function getDefaultStrongStroke(athlete) {
+  const zones = (athlete && athlete.zones) || {};
+  const greens = [];
+  const yellows = [];
+  EVENT_META.forEach(([key, rawLbl]) => {
+    const lbl = normalizeEventLabel(rawLbl);
+    const cls = zoneKind(zones[key]).cls;
+    if (cls === 'YESIL') greens.push(lbl);
+    else if (cls === 'SARI') yellows.push(lbl);
+  });
+  if (greens.length >= 2) return `${greens[0]} & ${greens[1]} Yıldızı`;
+  if (greens.length === 1) return `${greens[0]} Yıldızı`;
+  if (yellows.length >= 1) return `${yellows[0]} Adayı`;
+  return 'Havuzun Enerjisi';
+}
+function getAthleteScience(athlete) {
+  return computeScienceMetrics((athlete && (athlete.science || athlete.science_json)) || {});
+}
+function renderScienceBadgesHtml(sci) {
+  const chips = [];
+  if (sci.swolf !== null) {
+    chips.push(`<span class="sci-chip sci-info">SWOLF ${sci.swolf}</span>`);
+  }
+  if (sci.projStrokes50 !== null && sci.projStrokes100 !== null) {
+    chips.push(`<span class="sci-chip sci-info">50/100m Tahmin ${sci.projStrokes50}/${sci.projStrokes100}</span>`);
+  }
+  if (sci.restHr !== null) {
+    const ctxLbl = getHrContextLabel(sci.hrContext);
+    const cls = sci.hrAnomaly ? 'sci-alert' : 'sci-info';
+    chips.push(`<span class="sci-chip ${cls}">${escapeHtml(ctxLbl)} RHR ${sci.restHr}</span>`);
+  }
+  if (sci.hrDelta1m !== null) {
+    const cls = sci.hrAnomaly ? 'sci-alert' : (sci.hrDelta1m >= 25 ? 'sci-ok' : 'sci-warn');
+    chips.push(`<span class="sci-chip ${cls}">1dk ↓${sci.hrDelta1m}</span>`);
+  }
+  if (!chips.length) return '';
+  return `<div class="sci-badges">${chips.join('')}</div>`;
+}
+function renderScienceFocusBoxHtml(sci) {
+  const hasData =
+    sci.pool25TimeSec !== null ||
+    sci.strokes25 !== null ||
+    sci.restHr !== null ||
+    sci.maxHr200 !== null ||
+    sci.recHr1m !== null ||
+    Boolean(sci.measuredAt);
+
+  if (!hasData) {
+    return `<div class="summary-box sci-box"><b class="sci-label-bordo">Bilimsel Dereceler</b><span style="color:var(--muted);">Henüz kayıt yok.</span></div>`;
+  }
+
+  const fmt = (v, suffix = '') => (v !== null && v !== undefined && v !== '' ? `${v}${suffix}` : '—');
+  return `<div class="summary-box sci-box">` +
+    `<b class="sci-label-bordo">Bilimsel Dereceler</b>` +
+    `<span><span class="sci-label-bordo">Stil:</span> <b>${escapeHtml(sci.stroke)}</b> · <span class="sci-label-bordo">Çıkış:</span> <b>${escapeHtml(getPushTypeLabel(sci.pushType))}</b></span>` +
+    `<span><span class="sci-label-bordo">25m:</span> <b>${fmt(sci.pool25TimeSec, 's')}</b> · <span class="sci-label-bordo">Kulaç:</span> <b>${fmt(sci.strokes25)}</b> · <span class="sci-label-bordo">DPS:</span> <b>${fmt(sci.dps, 'm')}</b></span>` +
+    `<span><span class="sci-label-bordo">SWOLF:</span> <b>${fmt(sci.swolf)}</b> · <span class="sci-label-bordo">50/100m Tahmin:</span> <b>${sci.projStrokes50 !== null && sci.projStrokes100 !== null ? `${sci.projStrokes50}/${sci.projStrokes100}` : '—'}</b></span>` +
+    `<span><span class="sci-label-bordo">${escapeHtml(getHrContextLabel(sci.hrContext))} RHR:</span> <b>${fmt(sci.restHr)}</b> · <span class="sci-label-bordo">200m Max:</span> <b>${fmt(sci.maxHr200)}</b> · <span class="sci-label-bordo">1dk ↓:</span> <b>${fmt(sci.hrDelta1m)}</b></span>` +
+    (sci.measuredAt ? `<span style="color:var(--muted);"><span class="sci-label-bordo">Ölçüm:</span> ${escapeHtml(sci.measuredAt)}</span>` : '') +
+    (sci.splitFatigueNote ? `<span style="color:var(--muted);"><span class="sci-label-bordo">Yarı/PB Notu:</span> ${escapeHtml(sci.splitFatigueNote)}</span>` : '') +
+    `</div>`;
+}
+function renderParentScienceBoxHtml(sci) {
+  const summary = buildParentScienceSummary(sci);
+  if (!summary) return '';
+  return `<div class="summary-box sci-parent-box">` +
+    `<b class="sci-label-bordo">Bilimsel Durum Özeti</b>` +
+    `<span>${escapeHtml(summary.lead)}</span>` +
+    (summary.chips.length ? `<div class="sci-badges">${summary.chips.map(c => `<span class="sci-chip sci-info">${escapeHtml(c)}</span>`).join('')}</div>` : '') +
+    (summary.measuredAt ? `<span style="color:var(--muted);">Ölçüm Tarihi: ${escapeHtml(summary.measuredAt)}</span>` : '') +
+    `</div>`;
+}
+function countRosterZoneKinds_(athlete) {
+  const zones = (athlete && athlete.zones) || {};
+  let green = 0;
+  let yellow = 0;
+  EVENT_META.forEach(([key]) => {
+    const cls = zoneKind(zones[key]).cls;
+    if (cls === 'YESIL') green++;
+    else if (cls === 'SARI') yellow++;
+  });
+  return { green, yellow };
+}
+export function renderParentRosterHtml(state, athletes, ownAccessCode = '') {
+  const ownCode = String(ownAccessCode || '').trim().toUpperCase();
+  const list = Array.isArray(athletes) ? athletes : [];
+  if (!list.length) return '';
+
+  const enriched = list.map(a => {
+    const code = String(a.accessCode || '').trim().toUpperCase();
+    const isOwn = Boolean(ownCode && code === ownCode);
+    const star = calcStarSystem(state, a);
+    const zoneCounts = countRosterZoneKinds_(a);
+    return { athlete: a, isOwn, star, zoneCounts };
+  });
+
+  enriched.sort((a, b) => {
+    if (a.isOwn !== b.isOwn) return a.isOwn ? -1 : 1;
+    if (b.star.stars !== a.star.stars) return b.star.stars - a.star.stars;
+    if (b.zoneCounts.green !== a.zoneCounts.green) return b.zoneCounts.green - a.zoneCounts.green;
+    if (b.zoneCounts.yellow !== a.zoneCounts.yellow) return b.zoneCounts.yellow - a.zoneCounts.yellow;
+    return String(a.athlete.name || '').localeCompare(String(b.athlete.name || ''), 'tr', { sensitivity: 'base' });
+  });
+
+  const rows = enriched.map(({ athlete: a, isOwn, star }) => {
+    const starsHtml = Array.from({ length: 5 }, (_, i) =>
+      `<span class="${i < star.stars ? 'star-on' : 'star-off'}">${i < star.stars ? '★' : '☆'}</span>`
+    ).join('');
+    const zonesHtml = EVENT_META.map(([key, rawLbl]) => {
+      const lbl = normalizeEventLabel(rawLbl);
+      const zk = zoneKind(a.zones && a.zones[key]);
+      return `<span class="z z-${zk.cls}">${lbl} ${zk.label}</span>`;
+    }).join('');
+
+    return (
+      `<div class="parent-roster-row${isOwn ? ' is-own' : ''}">` +
+        `<div class="parent-roster-person">${renderAvatarHtml(a)}<span class="parent-roster-name">${escapeHtml(a.name || '')}</span></div>` +
+        `<div class="zones parent-roster-zones">${zonesHtml}</div>` +
+        `<span class="parent-roster-stars" title="${escapeHtml(star.hint)}">${starsHtml}</span>` +
+      `</div>`
+    );
+  }).join('');
+
+  return (
+    `<section class="card parent-roster-card" aria-label="Takım Stil ve Yıldız Listesi">` +
+      `<div class="row">` +
+        `<strong>Takım Stil &amp; Yıldız Listesi</strong>` +
+        `<span class="pill">${enriched.length} sporcu</span>` +
+      `</div>` +
+      `<div class="parent-roster-head">` +
+        `<span>Adı Soyadı</span>` +
+        `<span>Stiller</span>` +
+        `<span>Yıldız</span>` +
+      `</div>` +
+      `<div class="parent-roster-body">${rows}</div>` +
+    `</section>`
+  );
+}
+export function renderAthleteCardHtml(state, a, isCoach, isFocus) {
+  const entries = Object.entries(a.zones || {});
+  const attInfo = getAttendanceInfo(a.attendance);
+  const bdayInfo = getBirthdayInfo(a);
+  const focusNote = getFocusNote(state, a);
+  const sci = getAthleteScience(a);
+  const lowLabel = (attInfo.badge && !/takip gerekli/i.test(attInfo.badge)) ? attInfo.badge : 'Devamlılık Desteklenmeli';
+  const actionBtn = isCoach
+    ? `<button type="button" class="mini primary" data-edit-name="${escapeHtml(a.name)}">Düzenle</button>`
+    : `<span class="pill">${escapeHtml(a.accessCode || '')}</span>`;
+  const gaps = getGapEntries(state, a);
+  const gapMap = new Map(gaps.map(g => [normalizeEventLabel(g.lbl), g]));
+  const rawPbs = a.pbs || a.personalBests || a.pb || null;
+  const pbHtml = (isFocus && rawPbs)
+    ? `<div class="pb-grid">${EVENT_META.map(([k, rawLbl]) => {
+        const lbl = normalizeEventLabel(rawLbl);
+        const val = cleanTime(rawPbs[k]);
+        const cls = val === '—' ? 'empty' : (zoneKind(a.zones && a.zones[k]).cls ? 'z-' + zoneKind(a.zones && a.zones[k]).cls : '');
+        const gap = gapMap.get(lbl);
+        const gapText = gap && gap.text ? gap.text : '';
+        const gapCls = gap && gap.cls ? gap.cls : '';
+        return `<span class="pb-chip ${cls}"><b>${lbl}</b><span>${val}${gapText ? `<small class="pb-gap ${gapCls}">${escapeHtml(gapText)}</small>` : ''}</span></span>`;
+      }).join('')}</div>`
+    : '';
+  const zonesHtml = (!isFocus && entries.length)
+    ? `<div class="zones">${entries.map(([k, v]) => { const zk = zoneKind(v); return `<span class="z z-${zk.cls}">${normalizeEventLabel(k)} ${zk.label}</span>`; }).join('')}</div>`
+    : '';
+  const nameEl = isFocus
+    ? `<strong class="athlete-name" style="font-size:20px;">${escapeHtml(a.name)}</strong>`
+    : `<button type="button" class="name-link athlete-name" data-focus-name="${escapeHtml(a.name)}">${escapeHtml(a.name)}</button>`;
+  const star = calcStarSystem(state, a);
+  const starHtml = `<div class="star-meter"><span class="star-glyphs">${Array.from({ length: 5 }, (_, i) => `<span class="${i < star.stars ? 'star-on' : 'star-off'}">${i < star.stars ? '★' : '☆'}</span>`).join('')}</span><span class="star-hint">· ${escapeHtml(star.hint)}</span></div>`;
+  const bdaySummaryText = bdayInfo
+    ? `${bdayInfo.label} (${bdayInfo.turningAge} yaş)`
+    : 'Tarih yok';
+  const bdayCountdownHtml = bdayInfo
+    ? `<span class="bday-countdown">${escapeHtml(bdayInfo.countdownText)}</span>`
+    : '';
+  const cycleLabel = attInfo.cycleStart || state.attendanceCycleStart || '';
+  const summaryHtml = isFocus
+    ? `<div class="focus-summary">` +
+        `<div class="summary-box">` +
+          `<b>Devamlılık Özeti</b>` +
+          `${renderAttendanceBadgeHtml(attInfo, lowLabel)}` +
+          `${renderColoredCountsHtml(attInfo)}` +
+          `<span style="color:var(--muted);">Son kayıt: ${escapeHtml(attInfo.lastDate || 'Bu dönem kayıt yok')}</span>` +
+          (cycleLabel ? `<span style="color:var(--muted);">Dönem başlangıcı: ${escapeHtml(cycleLabel)}</span>` : '') +
+        `</div>` +
+        `<div class="summary-box">` +
+          `<b>Yaş Sayacı</b>` +
+          `<span class="bday-date-highlight">${escapeHtml(bdaySummaryText)}</span>` +
+          `${bdayCountdownHtml}` +
+          `<span style="color:var(--muted);">Kod: ${escapeHtml(a.accessCode || '—')}</span>` +
+        `</div>` +
+        (isCoach ? renderScienceFocusBoxHtml(sci) : renderParentScienceBoxHtml(sci)) +
+      `</div>`
+    : (!isCoach ? renderParentScienceBoxHtml(sci) : '');
+  const shareBox = (isCoach && isFocus)
+    ? `<div class="row" style="padding-top:6px;border-top:1px solid rgba(255,255,255,.08);"><button type="button" class="mini primary" data-png-name="${escapeHtml(a.name)}">PNG İndir</button><button type="button" class="mini" data-bday-name="${escapeHtml(a.name)}">🎂 Doğum Günü PNG</button><button type="button" class="mini success" data-wp-name="${escapeHtml(a.name)}">WhatsApp Kod Gönder</button></div>`
+    : '';
+  const scienceBadgesHtml = (!isFocus && isCoach) ? renderScienceBadgesHtml(sci) : '';
+  return `<div class="${isFocus ? 'focus-card' : 'athlete'}"><div class="row"><div class="athlete-head">${renderAvatarHtml(a)}${nameEl}</div><span class="pill">${a.birthYear}</span></div>${focusNote ? `<div class="focus-note">🎯 Odak: ${escapeHtml(focusNote)}</div>` : ''}${starHtml}${summaryHtml}${zonesHtml}${scienceBadgesHtml}${pbHtml}<div class="row" style="font-size:12px;color:var(--muted);"><span></span>${actionBtn}</div>${shareBox}</div>`;
+}
+
+function roundRectPath_(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function wrapLinesMax_(ctx, text, maxWidth, maxLines = 2) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const lines = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i++) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      if (lines.length === maxLines) break;
+      current = words[i];
+    }
+  }
+  if (lines.length < maxLines) lines.push(current);
+  if (lines.length === maxLines && words.length > 1) {
+    const lastIdx = maxLines - 1;
+    let last = lines[lastIdx];
+    const rebuilt = lines.slice(0, -1).join(' ') + ' ' + current;
+    if (ctx.measureText(rebuilt).width > maxWidth && lines.join(' ') !== String(text || '').trim()) {
+      while (ctx.measureText(`${last}…`).width > maxWidth && last.length > 1) {
+        last = last.slice(0, -1);
+      }
+      lines[lastIdx] = `${last}…`;
+    }
+  }
+  return lines;
+}
+
+function loadImageSafe_(src) {
+  return new Promise(resolve => {
+    if (!src) return resolve(null);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function drawConfetti_(ctx) {
+  const dots = [
+    [110, 150, '#fbbf24', 7], [220, 120, '#38bdf8', 5], [880, 130, '#f472b6', 6],
+    [965, 190, '#34d399', 7], [92, 420, '#a78bfa', 5], [985, 470, '#fb923c', 6],
+    [130, 740, '#38bdf8', 6], [950, 780, '#fcd34d', 7], [240, 910, '#f472b6', 5],
+    [830, 920, '#34d399', 6]
+  ];
+  ctx.save();
+  dots.forEach(([x, y, color, r]) => {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  });
+  ctx.restore();
+}
+
+function drawAvatarWithRing_(ctx, img, initials, cx, cy, radius, ringColor, glowColor) {
+  if (glowColor) {
+    const glow = ctx.createRadialGradient(cx, cy, radius * 0.6, cx, cy, radius * 1.65);
+    glow.addColorStop(0, glowColor);
+    glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * 1.65, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.clip();
+  if (img) {
+    ctx.drawImage(img, cx - radius, cy - radius, radius * 2, radius * 2);
+  } else {
+    ctx.fillStyle = '#0284c7';
+    ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '800 44px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(initials, cx, cy + 2);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+  }
+  ctx.restore();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = ringColor;
+  ctx.lineWidth = 5;
+  ctx.stroke();
+}
+
+export async function downloadSharePng(state, name, options = {}) {
+  const a = (state.athletes || []).find(item => item.name === name);
+  if (!a) return;
+
+  const isBirthday = Boolean(options.birthday);
+  const font = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  const canvas = document.createElement('canvas');
+  canvas.width = 1080;
+  canvas.height = 1080;
+  const ctx = canvas.getContext('2d');
+  const avatarImg = await loadImageSafe_(getAvatarUrl(a));
+  const initials = getInitials(a.name);
+  const todayText = new Date().toLocaleDateString('tr-TR');
+
+  if (isBirthday) {
+    const bg = ctx.createLinearGradient(0, 0, 1080, 1080);
+    bg.addColorStop(0, '#09152b');
+    bg.addColorStop(0.5, '#132347');
+    bg.addColorStop(1, '#261d38');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 1080, 1080);
+
+    roundRectPath_(ctx, 38, 38, 1004, 1004, 34);
+    ctx.fillStyle = 'rgba(19, 29, 51, 0.92)';
+    ctx.fill();
+
+    const topBar = ctx.createLinearGradient(38, 38, 1042, 38);
+    topBar.addColorStop(0, '#f59e0b');
+    topBar.addColorStop(0.5, '#fbbf24');
+    topBar.addColorStop(1, '#ea580c');
+    ctx.save();
+    roundRectPath_(ctx, 38, 38, 1004, 16, 12);
+    ctx.fillStyle = topBar;
+    ctx.fill();
+    ctx.restore();
+
+    drawConfetti_(ctx);
+
+    roundRectPath_(ctx, 310, 82, 460, 48, 24);
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.16)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#fcd34d';
+    ctx.font = `800 22px ${font}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('🎂 DOĞUM GÜNÜ KUTLAMASI 🎂', 540, 114);
+    ctx.textAlign = 'left';
+
+    drawAvatarWithRing_(ctx, avatarImg, initials, 540, 232, 74, '#fbbf24', 'rgba(251, 191, 36, 0.35)');
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fef08a';
+    ctx.font = `900 46px ${font}`;
+    ctx.fillText('Mutlu Yıllar!', 540, 358);
+
+    const subGrad = ctx.createLinearGradient(300, 380, 780, 412);
+    subGrad.addColorStop(0, '#fbbf24');
+    subGrad.addColorStop(0.5, '#fb923c');
+    subGrad.addColorStop(1, '#f472b6');
+    ctx.fillStyle = subGrad;
+    ctx.font = `800 29px ${font}`;
+    ctx.fillText('Doğum Günün Kutlu Olsun!', 540, 404);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `800 36px ${font}`;
+    ctx.fillText(String(a.name || ''), 540, 458);
+
+    const bday = getBirthdayInfo(a);
+    const ageBadgeText = bday ? `${bday.turningAge}. Yaşına Giriyor` : `${a.birthYear || '—'} Doğumlu`;
+    ctx.font = `700 22px ${font}`;
+    const ageW = ctx.measureText(ageBadgeText).width + 40;
+    roundRectPath_(ctx, 540 - ageW / 2, 478, ageW, 40, 20);
+    ctx.fillStyle = 'rgba(14, 165, 233, 0.2)';
+    ctx.fill();
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillText(ageBadgeText, 540, 505);
+    ctx.textAlign = 'left';
+
+    const strongStroke = String(options.strongStroke || '').trim() || getDefaultStrongStroke(a);
+    const focusNote = getFocusNote(state, a);
+    const wishText = String(options.customWish || '').trim() || focusNote || BIRTHDAY_WISHES[0];
+    const wishLines = wrapLinesMax_(ctx, wishText, 820, 2);
+
+    const att = getAttendanceInfo(a.attendance);
+    const badgeLabel = focusNote ? `${att.badge} · 🎯 ${focusNote}` : att.badge;
+
+    roundRectPath_(ctx, 84, 542, 912, 108, 18);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fill();
+    ctx.fillStyle = '#fcd34d';
+    ctx.font = `700 18px ${font}`;
+    ctx.fillText('1. EN GÜÇLÜ KULAÇ', 116, 578);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `700 26px ${font}`;
+    ctx.fillText(`🏊 ${strongStroke}`, 116, 618);
+
+    roundRectPath_(ctx, 84, 668, 912, 132, 18);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = `700 18px ${font}`;
+    ctx.fillText('2. YENİ SEZON DİLEĞİ', 116, 704);
+    ctx.fillStyle = '#f1f5f9';
+    ctx.font = `600 24px ${font}`;
+    ctx.fillText(`✨ ${wishLines[0] || ''}`, 116, 740);
+    if (wishLines[1]) ctx.fillText(wishLines[1], 116, 774);
+
+    roundRectPath_(ctx, 84, 818, 912, 106, 18);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fill();
+    ctx.fillStyle = '#6ee7b7';
+    ctx.font = `700 18px ${font}`;
+    ctx.fillText('3. TAKIM ROZETİ', 116, 854);
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = `800 24px ${font}`;
+    ctx.fillText('★★★★★', 116, 892);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = `700 23px ${font}`;
+    const labelText = wrapLinesMax_(ctx, badgeLabel, 660, 1)[0] || badgeLabel;
+    ctx.fillText(`· ${labelText}`, 262, 892);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = `600 20px ${font}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(COACH_SIGNATURE, 540, 992);
+    ctx.textAlign = 'left';
+  } else {
+    const bg = ctx.createLinearGradient(0, 0, 1080, 1080);
+    bg.addColorStop(0, '#0b1220');
+    bg.addColorStop(1, '#131d33');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 1080, 1080);
+
+    roundRectPath_(ctx, 38, 38, 1004, 1004, 34);
+    ctx.fillStyle = 'rgba(19, 29, 51, 0.9)';
+    ctx.fill();
+
+    const topBar = ctx.createLinearGradient(38, 38, 1042, 38);
+    topBar.addColorStop(0, '#0ea5e9');
+    topBar.addColorStop(1, '#38bdf8');
+    ctx.save();
+    roundRectPath_(ctx, 38, 38, 1004, 16, 12);
+    ctx.fillStyle = topBar;
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = `700 20px ${font}`;
+    ctx.fillText('YÜZME TAKİP • SPORCU KARTI', 80, 104);
+    ctx.fillStyle = '#94a3b8';
+    ctx.textAlign = 'right';
+    ctx.fillText(todayText, 1000, 104);
+    ctx.textAlign = 'left';
+
+    drawAvatarWithRing_(ctx, avatarImg, initials, 144, 212, 62, '#38bdf8', null);
+    const att = getAttendanceInfo(a.attendance);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `800 38px ${font}`;
+    ctx.fillText(String(a.name || ''), 232, 198);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = `600 22px ${font}`;
+    ctx.fillText(`Doğum Yılı: ${a.birthYear || '—'} • Katılım: ${att.badge} (%${att.pct})`, 232, 242);
+
+    let nextY = 304;
+    const focusNote = getFocusNote(state, a);
+    if (focusNote) {
+      roundRectPath_(ctx, 80, 296, 920, 62, 14);
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.14)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#fcd34d';
+      ctx.font = `700 22px ${font}`;
+      ctx.fillText(`Odak: ${wrapLinesMax_(ctx, focusNote, 860, 1)[0] || focusNote}`, 106, 335);
+      nextY = 384;
+    }
+
+    const gaps = getGapEntries(state, a);
+    const gapMap = new Map(gaps.map(g => [g.lbl, g]));
+    EVENT_META.forEach(([key, rawLbl], idx) => {
+      const lbl = normalizeEventLabel(rawLbl);
+      const zk = zoneKind(a.zones && a.zones[key]);
+      const gap = gapMap.get(lbl) || { text: '—', cls: '' };
+      const y = nextY + idx * 96;
+
+      roundRectPath_(ctx, 80, y, 920, 80, 16);
+      ctx.fillStyle = 'rgba(11, 18, 32, 0.72)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = `700 24px ${font}`;
+      ctx.fillText(lbl, 108, y + 49);
+
+      ctx.fillStyle = zk.cls === 'YESIL' ? '#6ee7b7' : zk.cls === 'SARI' ? '#fcd34d' : zk.cls === 'KIRMIZI' ? '#fca5a5' : '#94a3b8';
+      ctx.font = `700 22px ${font}`;
+      ctx.fillText(zk.label, 255, y + 49);
+
+      ctx.fillStyle = gap.cls === 'ok' ? '#6ee7b7' : gap.cls === 'warn' ? '#fcd34d' : '#cbd5e1';
+      ctx.font = `600 21px ${font}`;
+      ctx.fillText(gap.text, 435, y + 49);
+
+      const pbs = a.pbs || a.personalBests || a.pb;
+      if (pbs) {
+        ctx.fillStyle = '#7dd3fc';
+        ctx.textAlign = 'right';
+        ctx.font = `700 22px ${font}`;
+        ctx.fillText(`PB: ${cleanTime(pbs[key])}`, 972, y + 49);
+        ctx.textAlign = 'left';
+      }
+    });
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = `600 20px ${font}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(COACH_SIGNATURE, 540, 992);
+    ctx.textAlign = 'left';
+  }
+
+  const slug = String(name || 'sporcu').toLowerCase().replace(/[^a-z0-9ğüşöçı]+/gi, '-').replace(/^-|-$/g, '');
+  const link = document.createElement('a');
+  link.download = `${slug}-${isBirthday ? 'dogum-gunu' : 'kart'}.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+}
