@@ -2,15 +2,16 @@ const CACHE_NAME = 'yuzme-takip-v2026-12-24-25';
 const APP_SHELL = [
   './',
   './index.html',
-  './css/app.css',
-  './js/config.js',
-  './js/science.js',
-  './js/auth.js',
-  './js/attendance.js',
-  './js/cards.js',
-  './js/quiz.js',
-  './js/app.js'
+  './app.css',
+  './config.js',
+  './science.js',
+  './auth.js',
+  './attendance.js',
+  './cards.js',
+  './quiz.js',
+  './app.js'
 ];
+```[cite: 5]
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
