@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Yüzme Takip · Performans Paneli</title>
-  <base href="/yuzme-takip/" />
-  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-24-25" />
+  <base href="/yuzme/" />
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-25-01" />
   <meta name="theme-color" content="#0ea5e9" />
-  <link rel="stylesheet" href="./app.css?v=2026-12-24-25" />
+  <link rel="stylesheet" href="./app.css?v=2026-12-25-01" />
 </head>
 <body>
   <header class="app-header">
@@ -28,6 +28,7 @@
     <div class="top-nav-inner">
       <button data-tab="overview" type="button">Barajlar</button>
       <button data-tab="athletes" type="button">Sporcular</button>
+      <button data-tab="news" type="button">Duyurular</button>
       <button data-tab="coach" type="button">Antrenör</button>
     </div>
   </nav>
@@ -51,6 +52,21 @@
       <div class="row" style="margin-bottom:8px;"><strong>Baraj Tablosu (2022–2012)</strong><span class="pill">Yeşil / Sarı</span></div>
       <div class="table-wrap"><table id="benchTable"></table></div>
       <div class="bench-note">🟢 Yeşil: Hedef baraj · 🟡 Sarı: Koruma sınırı · ⬜ Gri: PB girilmemiş</div>
+    </section>
+
+    <section id="tab-news" class="card hidden">
+      <div class="row" style="margin-bottom:10px;">
+        <strong>Duyurular &amp; Haberler</strong>
+        <span id="newsCountPill" class="pill">0 aktif</span>
+      </div>
+      <div id="newsFilterBar" class="news-filters" role="tablist" aria-label="Duyuru filtreleri">
+        <button type="button" class="mini active" data-news-type="">Tümü</button>
+        <button type="button" class="mini" data-news-type="Yarış">Yarış</button>
+        <button type="button" class="mini" data-news-type="Ölçüm">Ölçüm</button>
+        <button type="button" class="mini" data-news-type="Tatil">Tatil</button>
+        <button type="button" class="mini" data-news-type="Duyuru">Duyuru</button>
+      </div>
+      <div id="newsFeedList" class="news-feed"></div>
     </section>
 
     <section id="tab-athletes" class="card hidden">
@@ -332,9 +348,13 @@
   <nav class="bottom" aria-label="Alt menü">
     <button data-tab="overview" type="button">Barajlar</button>
     <button data-tab="athletes" type="button">Sporcular</button>
+    <button data-tab="news" type="button">Duyurular</button>
     <button data-tab="coach" type="button">Antrenör</button>
   </nav>
 
-  <script type="module" src="./app.js?v=2026-12-24-25"></script>
+  <script type="module" src="./app.js?v=2026-12-25-01"></script>
 </body>
 </html>
+```[cite: 8, 14]
+
+Bunu GitHub'da `index.html` ile değiştirince haber ver; sıradaki dosyayı (`app.js`) da aynı şekilde tam değiştirme kodu olarak vereyim.
