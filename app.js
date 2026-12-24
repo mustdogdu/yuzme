@@ -34,7 +34,7 @@ const goalsEl = document.getElementById('seasonGoalsList');
 if (goalsEl) {
   goalsEl.innerHTML = SEASON_GOALS.map(g => `<option value="${escapeHtml(g)}"></option>`).join('');
 }
-const state = { pin: '', mode: 'public', activeTab: '', athletes: [], rosterAthletes: [], announcements: [], benchmarks: [], quizProgress: [], selectedAthlete: '', notes: {}, athleteAuth: null, pendingTabAfterAuth: '', editingScience: null };
+const state = { pin: '', mode: 'public', activeTab: '', newsFilter: '', athletes: [], rosterAthletes: [], announcements: [], benchmarks: [], quizProgress: [], selectedAthlete: '', notes: {}, athleteAuth: null, pendingTabAfterAuth: '', editingScience: null };
 let pendingBirthdayAthlete = null, editingAnnouncementItem = null, viewingAnnouncementItem = null;
 
 function hasAthleteOrStaffSession() { return Boolean(state.athleteAuth && state.athleteAuth.verified); }
@@ -48,12 +48,12 @@ function showApiNotice(msg) {
 function parseTabFromLocation() {
   const h = location.hash.replace(/^#/, '').toLowerCase();
   if (PATH_TABS[h]) return PATH_TABS[h];
-  if (['overview', 'athletes', 'coach'].includes(h)) return h;
+  if (['overview', 'athletes', 'news', 'coach'].includes(h)) return h;
   const last = (location.pathname.split('/').filter(Boolean).pop() || '').toLowerCase();
   return PATH_TABS[last] || '';
 }
 function activateTab(tabName, options = {}) {
-  const valid = ['overview', 'athletes', 'coach'];
+  const valid = ['overview', 'athletes', 'news', 'coach'];
   let target = valid.includes(tabName) ? tabName : '';
   if (target === 'athletes' && state.mode !== 'coach' && !hasAthleteOrStaffSession()) {
     openAuthModal(state, 'athletes');
@@ -68,8 +68,9 @@ function activateTab(tabName, options = {}) {
     if (tabEl) tabEl.classList.toggle('hidden', id !== target);
   });
   if (options.updateHash !== false) {
-    const base = getBasePath() || '/yuzme-takip';
-    const desired = target ? `${base}/${TAB_PATHS[target]}` : `${base}/`;
+    const base = getBasePath() || '/yuzme';
+    const tabPath = (TAB_PATHS && TAB_PATHS[target]) || target;
+    const desired = target ? `${base}/${tabPath}` : `${base}/`;
     if (location.pathname !== desired || location.hash) history.replaceState(null, '', desired + (location.search || ''));
   }
 }
@@ -216,6 +217,39 @@ function renderBirthdayPanel(athletes) {
   }
   panel.innerHTML = `<div class="row"><strong>🎂 Yaklaşan Doğum Günleri</strong><span class="pill">${total} sporcu</span></div><div class="bday-groups">${list.map(g => `<div class="bday-group"><div class="bday-date"><span>${g.label}</span><span>${g.diffDays === 0 ? 'Bugün' : `${g.diffDays} gün`}</span></div><div class="bday-names">${g.athletes.map(x => `<button type="button" class="bday-chip" data-focus-name="${escapeHtml(x.name)}">${escapeHtml(x.name)} · ${x.turningAge}</button>`).join('')}</div></div>`).join('')}</div>`;
 }
+function getFilteredNews_() {
+  const activeItems = (state.announcements || []).filter(a => a && a.active);
+  return state.newsFilter
+    ? activeItems.filter(a => String(a.type || 'Duyuru') === state.newsFilter)
+    : activeItems;
+}
+function renderNewsTab() {
+  const listEl = document.getElementById('newsFeedList');
+  const pillEl = document.getElementById('newsCountPill');
+  if (!listEl) return;
+
+  const filtered = getFilteredNews_();
+  if (pillEl) pillEl.textContent = `${filtered.length} aktif`;
+
+  if (!filtered.length) {
+    listEl.innerHTML = '<div class="hint">Bu kategoride aktif duyuru bulunmuyor.</div>';
+    return;
+  }
+
+  listEl.innerHTML = filtered.map((item, idx) => `
+    <article class="news-card">
+      <div class="row">
+        <span class="pill coach">${escapeHtml(item.type || 'Duyuru')}</span>
+        <span class="hint">${escapeHtml(item.date || item.createdAt || '')}</span>
+      </div>
+      <strong class="news-title">${escapeHtml(item.title || '')}</strong>
+      <p class="news-body">${escapeHtml(normalizeNewlines(item.detail || ''))}</p>
+      <div class="row" style="justify-content:flex-end;gap:6px;">
+        <button type="button" class="mini" data-news-open="${idx}">Tam Ekran Oku</button>
+      </div>
+    </article>
+  `).join('');
+}
 function renderAll() {
   const isCoach = state.mode === 'coach', isLifeguard = isLifeguardSession(state);
   const canAccessCoachTab = isCoach || isLifeguard;
@@ -234,20 +268,13 @@ function renderAll() {
   const lgBadge = document.getElementById('lifeguardModeBadge');
   if (lgBadge && isLifeguard) lgBadge.textContent = `Cankurtaran (${state.athleteAuth.accessCode}) · Yoklama Modu`;
 
-  const activeAnn = (state.announcements || []).filter(a => a.active);
+  const activeAnn = (state.announcements || []).filter(a => a && a.active);
   const ticker = document.getElementById('ticker');
   if (ticker) {
-    ticker.innerHTML = activeAnn.length ? activeAnn.slice(0, 2).map(a => `<b>${escapeHtml(a.type)}:</b> ${escapeHtml(a.title)}`).join(' • ') + ' <span style="color:var(--muted);font-size:11px;">(Oku)</span>' : 'Aktif duyuru yok.';
+    ticker.innerHTML = activeAnn.length ? activeAnn.slice(0, 2).map(a => `<b>${escapeHtml(a.type)}:</b> ${escapeHtml(a.title)}`).join(' • ') + ' <span style="color:var(--muted);font-size:11px;">(Duyurular)</span>' : 'Aktif duyuru yok.';
     ticker.onclick = () => {
-      if (!activeAnn.length) return;
-      viewingAnnouncementItem = activeAnn[0];
-      const annViewType = document.getElementById('annViewType');
-      const annViewTitle = document.getElementById('annViewTitle');
-      const annViewBody = document.getElementById('annViewBody');
-      if (annViewType) annViewType.textContent = activeAnn[0].type || 'Duyuru';
-      if (annViewTitle) annViewTitle.textContent = activeAnn[0].title || '';
-      if (annViewBody) annViewBody.textContent = normalizeNewlines(activeAnn[0].detail || '');
-      document.getElementById('annViewBackdrop')?.classList.remove('hidden');
+      activateTab('news');
+      renderAll();
     };
   }
 
@@ -284,6 +311,9 @@ function renderAll() {
         return `<tr><td class="bench-year">${b.year}</td><td>${Number(b.coeff || 1).toFixed(2)}</td><td>${cell(v[0], v[1])}</td><td>${cell(v[2], v[3])}</td><td>${cell(v[4], v[5])}</td><td>${cell(v[6], v[7])}</td><td>${cell(v[8], v[9])}</td></tr>`;
       }).join('');
     }
+  }
+  if (state.activeTab === 'news') {
+    renderNewsTab();
   }
   if (state.activeTab === 'athletes') {
     const unlocked = isCoach || hasAthleteOrStaffSession();
@@ -423,6 +453,29 @@ document.addEventListener('click', async (e) => {
     await postJson({ pin: state.pin, action: 'delete_announcement', rowIndex: Number(annDel.getAttribute('data-ann-del')) });
     return loadData(state.pin);
   }
+});
+
+document.getElementById('newsFilterBar')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-news-type]');
+  if (!btn) return;
+  state.newsFilter = btn.getAttribute('data-news-type') || '';
+  document.querySelectorAll('#newsFilterBar button[data-news-type]').forEach(b => {
+    b.classList.toggle('active', (b.getAttribute('data-news-type') || '') === state.newsFilter);
+  });
+  renderNewsTab();
+});
+
+document.getElementById('newsFeedList')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-news-open]');
+  if (!btn) return;
+  const filtered = getFilteredNews_();
+  const item = filtered[Number(btn.getAttribute('data-news-open'))];
+  if (!item) return;
+  viewingAnnouncementItem = item;
+  document.getElementById('annViewType').textContent = item.type || 'Duyuru';
+  document.getElementById('annViewTitle').textContent = item.title || '';
+  document.getElementById('annViewBody').textContent = normalizeNewlines(item.detail || '');
+  document.getElementById('annViewBackdrop')?.classList.remove('hidden');
 });
 
 bindAuthEvents(state, {
